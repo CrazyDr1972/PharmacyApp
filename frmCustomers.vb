@@ -185,6 +185,11 @@ Public Class frmCustomers
 
     End Sub
 
+    ' Έλεγχος για νέα έκδοση στο GitHub (στο παρασκήνιο, αφού εμφανιστεί η φόρμα)
+    Private Sub frmCustomers_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        AutoUpdater.CheckInBackground(Me)
+    End Sub
+
     Private Sub EnsureCustomersTabLoaded(Optional force As Boolean = False)
         If Not force AndAlso _customersTabLoaded Then Exit Sub
         Dim perf As Stopwatch = Stopwatch.StartNew()
