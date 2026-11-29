@@ -661,8 +661,8 @@ Handles dgvDebtsList.EditingControlShowing
         End If
 
         ' Όριο ποσού
-        If Math.Abs(value) > 10000D Then
-            MessageBox.Show("Το ποσό δεν μπορεί να υπερβαίνει τα 10.000,00 €.",
+        If Math.Abs(value) > 20000D Then
+            MessageBox.Show("Το ποσό δεν μπορεί να υπερβαίνει τα 20.000,00 €.",
                     "Σφάλμα ποσού", MessageBoxButtons.OK, MessageBoxIcon.Exclamation)
             e.Cancel = True
             Return
@@ -688,6 +688,32 @@ Handles dgvDebtsList.EditingControlShowing
     Handles dgvDebtsList.CellEndEdit
         lblScanHint.Visible = False
         _editSw.Stop()
+
+        ' Χειροκίνητη αλλαγή ποσού (και αρνητικού) σε ΗΔΗ αποθηκευμένη εγγραφή → αποθήκευση στη ΒΔ.
+        ' Νέες γραμμές (χωρίς Id) αποθηκεύονται από τη ροή του scan, για να μη γίνει διπλό INSERT.
+        If e.RowIndex < 0 OrElse e.ColumnIndex < 0 Then Exit Sub
+        If Not IsMoneyColumn(dgvDebtsList.Columns(e.ColumnIndex)) Then Exit Sub
+        If _suppressDebtsRowLeave Then Exit Sub ' εκκρεμεί lookup από scan
+
+        Dim row = dgvDebtsList.Rows(e.RowIndex)
+        If row.IsNewRow Then Exit Sub
+        Dim idVal = row.Cells(3).Value
+        If idVal Is Nothing OrElse idVal Is DBNull.Value Then Exit Sub
+
+        Dim rowIndex As Integer = e.RowIndex
+        Dim colIndex As Integer = e.ColumnIndex
+        ' BeginInvoke: αποθήκευση αφού ολοκληρωθεί πλήρως το edit του κελιού
+        Me.BeginInvoke(Sub()
+                           Try
+                               If rowIndex >= dgvDebtsList.Rows.Count Then Exit Sub
+                               UpdateDebts(rowIndex, colIndex)
+                               DisplaySums_Debts()
+                               DisplayTotalDebtPerCustomer()
+                           Catch ex As Exception
+                               MessageBox.Show("Σφάλμα αποθήκευσης ποσού: " & ex.Message, "Χρέη",
+                                               MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                           End Try
+                       End Sub)
     End Sub
 
 
@@ -1265,7 +1291,9 @@ Handles dgvDebtsList.EditingControlShowing
             lblTotalDebtLabel.Text = "ΟΦΕΙΛΕΣ απο "
         End If
 
-        Dim tot As Integer = dgvDebtsList.Rows.Count - 1
+        ' Μετράμε μόνο τις πραγματικές γραμμές (χωρίς τη "νέα γραμμή", αν υπάρχει)
+        Dim tot As Integer = dgvDebtsList.Rows.Count
+        If dgvDebtsList.AllowUserToAddRows Then tot -= 1
 
         Select Case tot
             Case 1
@@ -15077,6 +15105,10 @@ Handles dgvDebtsList.EditingControlShowing
     Handles dgvDebtsList.CurrentCellDirtyStateChanged
 
         If dgvDebtsList.IsCurrentCellDirty Then
+            ' Στο «Ποσό» ΔΕΝ κάνουμε commit σε κάθε πλήκτρο: αλλιώς το σκέτο "-" (αρνητικό)
+            ' ή το "4," απορρίπτονται πριν ο χρήστης ολοκληρώσει την πληκτρολόγηση.
+            Dim cc = dgvDebtsList.CurrentCell
+            If cc IsNot Nothing AndAlso IsMoneyColumn(dgvDebtsList.Columns(cc.ColumnIndex)) Then Exit Sub
             dgvDebtsList.CommitEdit(DataGridViewDataErrorContexts.Commit)
         End If
     End Sub
@@ -16701,8 +16733,8 @@ Handles dgvDebtsList.EditingControlShowing
             End If
 
             ' ===== Όριο Ποσού =====
-            If Math.Abs(dec) > 10000D Then
-                MessageBox.Show("Το ποσό δεν μπορεί να υπερβαίνει τα 10.000,00 €.",
+            If Math.Abs(dec) > 20000D Then
+                MessageBox.Show("Το ποσό δεν μπορεί να υπερβαίνει τα 20.000,00 €.",
                     "Σφάλμα ποσού", MessageBoxButtons.OK, MessageBoxIcon.Exclamation)
                 Try
                     dgvDebtsList.CurrentCell = r.Cells(amountCol)
