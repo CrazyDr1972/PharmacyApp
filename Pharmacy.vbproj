@@ -281,6 +281,9 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="AutoUpdater.vb" />
+    <Compile Include="frmPickDrugForQr.vb">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="GlobalFunctions.vb" />
     <Compile Include="GlobalVariables.vb" />
     <Compile Include="frmImportExcel2Datagrid.Designer.vb">

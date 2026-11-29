@@ -15261,6 +15261,18 @@ Handles dgvDebtsList.EditingControlShowing
             Exit Sub
         End If
 
+        ' === QR με έγκυρο κωδικό προϊόντος που ΔΕΝ βρέθηκε → ο χρήστης διαλέγει το φάρμακο ===
+        ' (η αντιστοίχιση αποθηκεύεται, οπότε την επόμενη φορά βρίσκεται αυτόματα)
+        If currentValue.Length > 15 Then
+            Dim gtin As String = GlobalFunctions.GetQRFromScannedCode(currentValue)
+            If gtin IsNot Nothing Then
+                ResolveUnknownQrForDebt(gtin, cell, _pendingRow, _pendingCol)
+                _enterPressedThisEdit = False
+                _suppressDebtsRowLeave = False
+                Exit Sub ' ένα QR δεν είναι ποτέ αριθμός συνταγής
+            End If
+        End If
+
         ' === ΜΟΝΟ ΑΡΙΘΜΟΙ → "Συνταγή (...)" με απαίτηση προ-συμπληρωμένης Λιανικής ===
         If currentValue.All(AddressOf Char.IsDigit) Then
             Dim priceCol As Integer = Math.Max(0, _pendingCol - 1)
@@ -15328,6 +15340,42 @@ Handles dgvDebtsList.EditingControlShowing
 
 
 
+
+    ' Άγνωστο QR στα χρέη: παράθυρο επιλογής φαρμάκου → αποθήκευση αντιστοίχισης → συμπλήρωση γραμμής
+    Private Function ResolveUnknownQrForDebt(gtin As String, cell As DataGridViewCell,
+                                             rowIndex As Integer, colIndex As Integer) As Boolean
+        Using f As New frmPickDrugForQr(gtin)
+            If f.ShowDialog(Me) <> DialogResult.OK Then Return False
+
+            Try
+                GlobalFunctions.SaveDrugQrCodeOverride(f.SelectedApId, f.SelectedApCode, f.SelectedDescription, gtin)
+            Catch ex As Exception
+                MessageBox.Show("Η αντιστοίχιση του QR δεν αποθηκεύτηκε: " & ex.Message,
+                                "Αντιστοίχιση QR", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            End Try
+
+            If rowIndex < 0 OrElse rowIndex >= dgvDebtsList.Rows.Count Then Return False
+
+            _suppressCellValueChanged = True
+            Try
+                cell.Value = f.SelectedDescription
+
+                Dim priceCell = dgvDebtsList.Rows(rowIndex).Cells(Math.Max(0, colIndex - 1))
+                If f.SelectedPrice.HasValue Then
+                    priceCell.Style.Format = "0.00"
+                    priceCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter
+                    priceCell.Value = f.SelectedPrice.Value
+                Else
+                    priceCell.Value = Nothing
+                End If
+
+                SaveDebtRow(rowIndex)
+            Finally
+                _suppressCellValueChanged = False
+            End Try
+            Return True
+        End Using
+    End Function
 
     ' ΕΝΙΑΙΑ ρουτίνα καταχώρησης της τρέχουσας γραμμής χρεών
     Private Sub SaveDebtRow(rowIndex As Integer)
@@ -16760,11 +16808,7 @@ Handles dgvDebtsList.EditingControlShowing
 
 
     Private Function GetQRFromScannedCode(ByVal scannedCode As String) As String
-        Dim qr As String
-        If Len(scannedCode) > 15 Then
-            qr = scannedCode.Substring(2, 14)
-        End If
-        Return qr
+        Return GlobalFunctions.GetQRFromScannedCode(scannedCode)
     End Function
 
 

@@ -883,85 +883,62 @@ Public Class GlobalFunctions
 
     End Function
 
+    ''' <summary>
+    ''' Επιστρέφει τον κωδικό προϊόντος (GTIN-14, AI "01") από ένα σκαναρισμένο GS1 DataMatrix/QR,
+    ''' ή Nothing αν δεν βρεθεί έγκυρος κωδικός.
+    ''' - Αγνοεί προθέματα σκάνερ (π.χ. "]d2") και χαρακτήρες FNC1/GS στην αρχή.
+    ''' - Δέχεται το "01" σε οποιαδήποτε θέση (όχι μόνο στην αρχή).
+    ''' - Ελέγχει το ψηφίο ελέγχου του GTIN, ώστε να μην επιστρέφονται "τυχαία" 14 ψηφία.
+    ''' Τα ψηφία δεν επηρεάζονται από ελληνικό πληκτρολόγιο, οπότε το GTIN διαβάζεται σωστά πάντα.
+    ''' </summary>
     Public Shared Function GetQRFromScannedCode(ByVal scannedCode As String) As String
-        Dim qr As String
-        If Len(scannedCode) > 15 Then
-            qr = scannedCode.Substring(2, 14)
+        If String.IsNullOrWhiteSpace(scannedCode) Then Return Nothing
+        Dim s As String = scannedCode.Trim()
+
+        ' Symbology identifier: "]d2" (DataMatrix), "]Q3" (QR), "]C1" (GS1-128), "]e0" ...
+        If s.Length > 3 AndAlso s(0) = "]"c Then s = s.Substring(3)
+        ' FNC1 / GS / RS / EOT στην αρχή
+        s = s.TrimStart(ChrW(29), ChrW(30), ChrW(4), ChrW(232))
+        If s.Length < 16 Then Return Nothing
+
+        ' 1) Η συνήθης περίπτωση: ξεκινά με 01 + GTIN-14
+        If s.StartsWith("01", StringComparison.Ordinal) Then
+            Dim g As String = s.Substring(2, 14)
+            If IsValidGtin14(g) Then Return g
         End If
-        Return qr
-    End Function
 
-    Public Shared Function GetSerialFromScannedCode(ByVal scannedCode As String) As String
-        If String.IsNullOrWhiteSpace(scannedCode) Then Return ""
-
-        Dim startIdx As Integer = 0
-        Dim productMatch As Match = Regex.Match(scannedCode, "01(\d{14})", RegexOptions.CultureInvariant)
-        If productMatch.Success Then
-            startIdx = productMatch.Index + productMatch.Length
-        End If
-
-        Dim payload As String = scannedCode.Substring(startIdx)
-        If String.IsNullOrEmpty(payload) Then Return ""
-
-        Dim i As Integer = 0
-        While i >= 0 AndAlso i < payload.Length
-            i = payload.IndexOf("21", i, StringComparison.Ordinal)
-            If i < 0 Then Exit While
-
-            Dim valueStart As Integer = i + 2
-            If valueStart >= payload.Length Then Exit While
-
-            Dim endIdx As Integer = payload.Length
-
-            Dim fnc1 As Integer = payload.IndexOf(ChrW(29), valueStart)
-            If fnc1 >= 0 Then endIdx = Math.Min(endIdx, fnc1)
-
-            Dim nextAIs As String() = {"10", "11", "15", "17", "21", "30", "37", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99"}
-            For Each ai In nextAIs
-                Dim k As Integer = payload.IndexOf(ai, valueStart, StringComparison.Ordinal)
-                If k >= 0 Then endIdx = Math.Min(endIdx, k)
-            Next
-
-            Dim serial As String = payload.Substring(valueStart, Math.Max(0, endIdx - valueStart)).Trim()
-            If serial <> "" Then
-                Return serial
+        ' 2) Το 01 μετά από διαχωριστικό GS (π.χ. όταν πρώτα έρχεται ο σειριακός)
+        Dim gsIdx As Integer = s.IndexOf(ChrW(29))
+        While gsIdx >= 0 AndAlso gsIdx + 17 <= s.Length
+            If s.Substring(gsIdx + 1, 2) = "01" Then
+                Dim g As String = s.Substring(gsIdx + 3, 14)
+                If IsValidGtin14(g) Then Return g
             End If
-
-            i = valueStart
+            gsIdx = s.IndexOf(ChrW(29), gsIdx + 1)
         End While
 
-        Return ""
+        ' 3) Τελευταία λύση: "01" + 14 ψηφία με σωστό ψηφίο ελέγχου οπουδήποτε
+        For Each m As Match In Regex.Matches(s, "(?=01(\d{14}))")
+            Dim g As String = m.Groups(1).Value
+            If IsValidGtin14(g) Then Return g
+        Next
+
+        Return Nothing
     End Function
 
-    Private Shared Function GetIDFromQRCodeSerial(serialNumber As String) As Integer
-        If String.IsNullOrWhiteSpace(serialNumber) Then Return 0
-
-        Dim result As Integer = 0
-        Dim query As String =
-            "SELECT TOP 1 D.TD_AP_ID " &
-            "FROM dbo.SCANNED_TD_QR_CODES AS S " &
-            "INNER JOIN dbo.DETAIL_TD AS D ON D.TD_TM_ID = S.SDQ_TM_ID AND D.TD_ID = S.SDQ_TD_ID " &
-            "WHERE S.SDQ_SERIAL_NUMBER = @serial " &
-            "AND D.TD_AP_ID IS NOT NULL " &
-            "ORDER BY S.SDQ_TM_ID DESC, S.SDQ_TD_ID DESC"
-
-        Using localCon As New SqlConnection(connectionstring)
-            Using cmd As New SqlCommand(query, localCon)
-                cmd.Parameters.AddWithValue("@serial", serialNumber)
-
-                Try
-                    localCon.Open()
-                    Dim obj = cmd.ExecuteScalar()
-                    If obj IsNot Nothing AndAlso Not IsDBNull(obj) Then
-                        result = Convert.ToInt32(obj)
-                    End If
-                Catch ex As Exception
-                    MessageBox.Show("SQL Error: " & ex.Message)
-                End Try
-            End Using
-        End Using
-
-        Return result
+    ''' <summary>Έλεγχος ψηφίου ελέγχου GTIN-14 (GS1 mod-10).</summary>
+    Public Shared Function IsValidGtin14(ByVal gtin As String) As Boolean
+        If gtin Is Nothing OrElse gtin.Length <> 14 Then Return False
+        Dim sum As Integer = 0
+        For i As Integer = 0 To 12
+            Dim c As Char = gtin(i)
+            If c < "0"c OrElse c > "9"c Then Return False
+            Dim d As Integer = AscW(c) - 48
+            sum += If(i Mod 2 = 0, 3 * d, d)
+        Next
+        Dim last As Char = gtin(13)
+        If last < "0"c OrElse last > "9"c Then Return False
+        Return (10 - (sum Mod 10)) Mod 10 = AscW(last) - 48
     End Function
 
     Public Shared Function GetIDFromQRCode(productCode As String) As Integer
@@ -1012,14 +989,12 @@ Public Class GlobalFunctions
     Public Shared Function GetIDFromScannedQRCode(scannedCode As String) As Integer
         If String.IsNullOrWhiteSpace(scannedCode) Then Return 0
 
+        ' Μόνο με τον κωδικό προϊόντος (GTIN). Η παλιά αναζήτηση με σκέτο σειριακό αριθμό
+        ' αφαιρέθηκε: ο σειριακός είναι μοναδικός μόνο μέσα στο ίδιο προϊόν, οπότε μπορούσε
+        ' να επιστρέψει άλλο φάρμακο (με άλλη τιμή).
         Dim productCode As String = GetQRFromScannedCode(scannedCode)
-        Dim result As Integer = GetIDFromQRCode(productCode)
-        If result > 0 Then Return result
-
-        Dim serialNumber As String = GetSerialFromScannedCode(scannedCode)
-        If serialNumber = "" Then Return 0
-
-        Return GetIDFromQRCodeSerial(serialNumber)
+        If String.IsNullOrEmpty(productCode) Then Return 0
+        Return GetIDFromQRCode(productCode)
     End Function
 
 
