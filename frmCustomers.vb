@@ -32,6 +32,15 @@ Public Class frmCustomers
     ' Κρατάμε θέση κελιού & παλιά τιμή για restore αν δεν βρεθεί αποτέλεσμα
     Private _pendingRow As Integer = -1
     Private _pendingCol As Integer = -1
+    ' Η εγγραφή (DataRow) που αφορά το εκκρεμές lookup του scan. Αν στο μεταξύ ο πίνακας
+    ' ξαναφορτωθεί (π.χ. άλλαξε πελάτης), το _pendingRow δείχνει σε ΑΛΛΗ εγγραφή → ακύρωση.
+    Private _pendingDataRow As DataRow = Nothing
+    ' Ο πελάτης του οποίου τα χρέη εμφανίζονται ΤΩΡΑ στο dgvDebtsList
+    ' (μπορεί να διαφέρει για λίγο από τον επιλεγμένο στο dgvCustomers λόγω debounce)
+    Private _debtsCustomerId As Integer = -1
+    ' Κατάσταση «περιμένω λιανική» για τη ροή "Συνταγή (...)" (ήταν Static μέσα στο Tick)
+    Private waitingForRetail As Boolean = False
+    Private pendingRecipeValue As String = Nothing
     Private _oldCellValue As Object = Nothing
     ' --- Νέες μεταβλητές module επιπέδου ---
     Private _lastObservedValue As String = Nothing
@@ -694,31 +703,35 @@ Handles dgvDebtsList.EditingControlShowing
         lblScanHint.Visible = False
         _editSw.Stop()
 
-        ' Χειροκίνητη αλλαγή ποσού (και αρνητικού) σε ΗΔΗ αποθηκευμένη εγγραφή → αποθήκευση στη ΒΔ.
-        ' Νέες γραμμές (χωρίς Id) αποθηκεύονται από τη ροή του scan, για να μη γίνει διπλό INSERT.
+        ' Χειροκίνητη αλλαγή (ποσό, ημερομηνία, περιγραφή) σε ΗΔΗ αποθηκευμένη εγγραφή → αποθήκευση.
+        ' Γίνεται ΑΜΕΣΑ (όχι αργότερα), όσο η γραμμή e.RowIndex είναι ακόμη η ίδια εγγραφή:
+        ' αν ο χρήστης άλλαξε πελάτη ή γραμμή, ο πίνακας μπορεί να ξαναφορτωθεί λίγο μετά.
         If e.RowIndex < 0 OrElse e.ColumnIndex < 0 Then Exit Sub
-        If Not IsMoneyColumn(dgvDebtsList.Columns(e.ColumnIndex)) Then Exit Sub
-        If _suppressDebtsRowLeave Then Exit Sub ' εκκρεμεί lookup από scan
+        If _suppressDebtsValidation Then Exit Sub   ' rebind σε εξέλιξη
+        If _suppressDebtsRowLeave Then Exit Sub     ' εκκρεμεί lookup από scan (θα σώσει εκείνο)
+        If e.ColumnIndex > 2 Then Exit Sub          ' μόνο Ημερομηνία / Ποσό / Περιγραφή
 
         Dim row = dgvDebtsList.Rows(e.RowIndex)
         If row.IsNewRow Then Exit Sub
+        ' Γραμμές χωρίς Id δεν έχουν καταχωρηθεί ακόμη: τις σώζει η ροή του scan / του «+»
         Dim idVal = row.Cells(3).Value
         If idVal Is Nothing OrElse idVal Is DBNull.Value Then Exit Sub
 
-        Dim rowIndex As Integer = e.RowIndex
-        Dim colIndex As Integer = e.ColumnIndex
-        ' BeginInvoke: αποθήκευση αφού ολοκληρωθεί πλήρως το edit του κελιού
-        Me.BeginInvoke(Sub()
-                           Try
-                               If rowIndex >= dgvDebtsList.Rows.Count Then Exit Sub
-                               UpdateDebts(rowIndex, colIndex)
-                               DisplaySums_Debts()
-                               DisplayTotalDebtPerCustomer()
-                           Catch ex As Exception
-                               MessageBox.Show("Σφάλμα αποθήκευσης ποσού: " & ex.Message, "Χρέη",
-                                               MessageBoxButtons.OK, MessageBoxIcon.Warning)
-                           End Try
-                       End Sub)
+        ' Περιγραφή που μοιάζει με ακατέργαστο κωδικό (barcode/QR που δεν αναγνωρίστηκε)
+        ' δεν σώζεται ως περιγραφή.
+        If e.ColumnIndex = 2 Then
+            Dim desc As String = Convert.ToString(row.Cells(2).Value).Trim()
+            If desc.Length >= 12 AndAlso Not HasWhitespace(desc) Then Exit Sub
+        End If
+
+        Try
+            UpdateDebts(e.RowIndex, e.ColumnIndex)
+            DisplaySums_Debts()
+            DisplayTotalDebtPerCustomer()
+        Catch ex As Exception
+            MessageBox.Show("Σφάλμα αποθήκευσης: " & ex.Message, "Χρέη",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        End Try
     End Sub
 
 
@@ -1103,6 +1116,10 @@ Handles dgvDebtsList.EditingControlShowing
         Dim dtDebts As DataTable = If(ds.Tables.Count > 0, ds.Tables(0), New DataTable())
         Dim dtHair As DataTable = If(ds.Tables.Count > 1, ds.Tables(1), New DataTable())
 
+        ' Τυχόν εκκρεμές lookup από scan αφορά τις ΠΑΛΙΕΣ γραμμές → ακύρωση
+        tmrCellLookup.Stop()
+        ResetPendingDebtLookup()
+
         ' 3) Ασφαλές rebind: σίγαση validation + τερματισμός edits ΠΡΙΝ αλλάξουμε DataSource
         Dim prevCV_Debts As Boolean = dgvDebtsList.CausesValidation
         Dim prevCV_Hair As Boolean = dgvHairdiesList.CausesValidation
@@ -1171,6 +1188,7 @@ Handles dgvDebtsList.EditingControlShowing
             ' ΚΑΘΑΡΙΣΕ πρώτα, ΜΕΤΑ δώσε το νέο DataSource (αποφεύγει το exception)
             dgvDebtsList.DataSource = Nothing
             dgvDebtsList.DataSource = dtDebts   ' <— γραμμή ~1042 που έσκαγε
+            _debtsCustomerId = custId
 
             ' --- Hair dyes grid (ίδιο setup όπως πριν) ---
             dgvHairdiesList.AutoGenerateColumns = False
@@ -6603,70 +6621,112 @@ Handles dgvDebtsList.EditingControlShowing
 
 
     Private Sub UpdateDebts(ByVal i As Integer, ByVal column As Integer)
-        Dim insertData As String = ""
-        Dim ChangedOrExists As String = ""
+        If i < 0 OrElse i >= dgvDebtsList.Rows.Count Then Exit Sub
+        Dim row As DataGridViewRow = dgvDebtsList.Rows(i)
+        If row.IsNewRow Then Exit Sub
 
+        Dim ChangedOrExists As String = CheckIfRecordChangedOrExists_Debts(i)
+        If ChangedOrExists <> "Changed" AndAlso ChangedOrExists <> "NewRow" Then Exit Sub
 
-        Using con As SqlConnection = New System.Data.SqlClient.SqlConnection(connectionstring)
+        ' --- Τιμές της γραμμής (διαβάζονται ΤΩΡΑ, από τη συγκεκριμένη γραμμή) ---
+        Dim amountText As String = Convert.ToString(row.Cells(1).EditedFormattedValue).Trim()
+        Dim amount As Decimal
+        If amountText = "" OrElse
+           Not Decimal.TryParse(amountText, Globalization.NumberStyles.Number Or Globalization.NumberStyles.AllowLeadingSign,
+                                Globalization.CultureInfo.CurrentCulture, amount) OrElse
+           amount = 0D Then
+            Exit Sub ' κενό/μηδενικό ποσό δεν αποθηκεύεται (όπως πριν)
+        End If
+
+        Dim dateText As String = Convert.ToString(row.Cells(0).EditedFormattedValue).Trim()
+        Dim dateVal As Object = DBNull.Value
+        Dim d As Date
+        If dateText <> "" AndAlso Date.TryParse(dateText, d) Then dateVal = d
+
+        Dim descObj As Object = row.Cells(2).EditedFormattedValue
+        Dim descVal As Object = If(descObj Is Nothing, DBNull.Value, descObj)
+
+        Using con As New SqlConnection(connectionstring)
             con.Open()
 
-            ChangedOrExists = CheckIfRecordChangedOrExists_Debts(i)
-
             If ChangedOrExists = "Changed" Then
-
-                insertData = "UPDATE PharmacyCustomFiles.dbo.debts " &
-                              "SET [CustomerId] = @CustomerId, [Date] = @Date, [DebtDescription] =@DebtDescription, [Ammount]= @Ammount " &
-                              "WHERE Id = @Id"
-
-            ElseIf ChangedOrExists = "NewRow" Then
-
-                insertData = "INSERT INTO PharmacyCustomFiles.dbo.debts " &
-                            "([CustomerId], [Date], [DebtDescription], [Ammount]) VALUES (@CustomerId, @Date, @DebtDescription, @Ammount)"
-
-            End If
-
-            If ChangedOrExists = "Changed" Or ChangedOrExists = "NewRow" Then
-
-                Dim cmd As New SqlCommand(insertData, con)
-
-                If IsDBNull(dgvDebtsList.Rows(i).Cells(1).Value) = True Or dgvDebtsList.Rows(i).Cells(1).Value = 0 Then
-
-                Else
-
-                    cmd.Parameters.AddWithValue("@CustomerId", If(dgvCustomers.SelectedRows(0).Cells(1).Value, DBNull.Value))
-                    cmd.Parameters.AddWithValue("@Date", If(dgvDebtsList.Rows(i).Cells(0).EditedFormattedValue = "", DBNull.Value, CType(dgvDebtsList.Rows(i).Cells(0).EditedFormattedValue, Date)))
-                    cmd.Parameters.AddWithValue("@DebtDescription", If(dgvDebtsList.Rows(i).Cells(2).EditedFormattedValue, DBNull.Value))
-                    cmd.Parameters.AddWithValue("@Ammount", If(dgvDebtsList.Rows(i).Cells(1).EditedFormattedValue = "", 0, CType(dgvDebtsList.Rows(i).Cells(1).EditedFormattedValue, Decimal)))
-
-                    If ChangedOrExists = "Changed" Then cmd.Parameters.AddWithValue("@Id", If(dgvDebtsList.Rows(i).Cells(3).Value, DBNull.Value))
-
+                ' Υπάρχουσα εγγραφή: ΔΕΝ αλλάζουμε ποτέ τον πελάτη της.
+                ' (Παλιά έπαιρνε τον επιλεγμένο πελάτη της λίστας τη στιγμή της αποθήκευσης,
+                '  οπότε αν είχε αλλάξει η επιλογή, η εγγραφή «μετακόμιζε» σε άλλο πελάτη.)
+                Using cmd As New SqlCommand(
+                    "UPDATE PharmacyCustomFiles.dbo.Debts " &
+                    "SET [Date] = @Date, [DebtDescription] = @DebtDescription, [Ammount] = @Ammount " &
+                    "WHERE Id = @Id", con)
+                    cmd.Parameters.AddWithValue("@Date", dateVal)
+                    cmd.Parameters.AddWithValue("@DebtDescription", descVal)
+                    cmd.Parameters.AddWithValue("@Ammount", amount)
+                    cmd.Parameters.AddWithValue("@Id", row.Cells(3).Value)
                     cmd.ExecuteNonQuery()
+                End Using
+            Else
+                ' Νέα εγγραφή: στον πελάτη του οποίου τα χρέη εμφανίζονται στον πίνακα.
+                Dim custId As Integer = GetDebtRowCustomerId(row)
+                If custId <= 0 Then Exit Sub
 
-                    lblNewRecord_Debts.Text = "ΕΓΓΡΑΦΗ"
+                Dim newId As Integer
+                Using cmd As New SqlCommand(
+                    "INSERT INTO PharmacyCustomFiles.dbo.Debts ([CustomerId], [Date], [DebtDescription], [Ammount]) " &
+                    "OUTPUT INSERTED.Id " &
+                    "VALUES (@CustomerId, @Date, @DebtDescription, @Ammount)", con)
+                    cmd.Parameters.AddWithValue("@CustomerId", custId)
+                    cmd.Parameters.AddWithValue("@Date", dateVal)
+                    cmd.Parameters.AddWithValue("@DebtDescription", descVal)
+                    cmd.Parameters.AddWithValue("@Ammount", amount)
+                    newId = Convert.ToInt32(cmd.ExecuteScalar())
+                End Using
 
-                    'Ανανεώνει το Last Update
-                    DisplayLastUpdate()
-
-                    'Αν κάνουμε update στην τιμή
-                    'If column = 1 Then
-                    '    Dim SelectedCustomer As String = dgvCustomers.SelectedRows(0).Cells(0).Value
-                    '    ' Ανανεώνει τη λίστα των πελατων
-                    '    GetCustomersList()
-                    '    Dim rowIndex As Integer = SearchDatagrid(dgvCustomers, SelectedCustomer)
-                    '    dgvCustomers.CurrentCell = dgvCustomers.Rows(rowIndex).Cells(0)
-
-                    'End If
-
-
-
-                End If
-
-            ElseIf ChangedOrExists = "Error" Then
-
+                ' Γράψε το Id πίσω στη γραμμή: έτσι οι επόμενες αλλαγές της κάνουν UPDATE
+                ' (και όχι δεύτερο INSERT ή καθόλου αποθήκευση).
+                Dim prevSuppress As Boolean = _suppressCellValueChanged
+                _suppressCellValueChanged = True
+                Try
+                    Dim dr As DataRow = GetDebtDataRow(i)
+                    If dr IsNot Nothing Then
+                        dr("Id") = newId
+                        dr("CustomerId") = custId
+                    Else
+                        row.Cells(3).Value = newId
+                        row.Cells(4).Value = custId
+                    End If
+                Finally
+                    _suppressCellValueChanged = prevSuppress
+                End Try
             End If
-
         End Using
 
+        lblNewRecord_Debts.Text = "ΕΓΓΡΑΦΗ"
+        DisplayLastUpdate()
+    End Sub
+
+    ' Η DataRow πίσω από μια γραμμή του dgvDebtsList (Nothing αν δεν υπάρχει)
+    Private Function GetDebtDataRow(rowIndex As Integer) As DataRow
+        If rowIndex < 0 OrElse rowIndex >= dgvDebtsList.Rows.Count Then Return Nothing
+        Dim drv = TryCast(dgvDebtsList.Rows(rowIndex).DataBoundItem, DataRowView)
+        Return If(drv Is Nothing, Nothing, drv.Row)
+    End Function
+
+    ' Ο πελάτης μιας γραμμής χρεών: από τη γραμμή, αλλιώς ο πελάτης που εμφανίζεται στον πίνακα
+    Private Function GetDebtRowCustomerId(row As DataGridViewRow) As Integer
+        Dim v = row.Cells(4).Value
+        Dim id As Integer
+        If v IsNot Nothing AndAlso v IsNot DBNull.Value AndAlso Integer.TryParse(v.ToString(), id) AndAlso id > 0 Then Return id
+        Return _debtsCustomerId
+    End Function
+
+    Private Sub ResetPendingDebtLookup()
+        _pendingRow = -1
+        _pendingCol = -1
+        _pendingDataRow = Nothing
+        _lastObservedValue = Nothing
+        _stableCount = 0
+        waitingForRetail = False
+        pendingRecipeValue = Nothing
+        _suppressDebtsRowLeave = False
     End Sub
 
 
@@ -15094,6 +15154,7 @@ Handles dgvDebtsList.EditingControlShowing
         If dgvDebtsList.Columns(e.ColumnIndex).HeaderText = "Περιγραφή" Then
             _pendingRow = e.RowIndex
             _pendingCol = e.ColumnIndex
+            _pendingDataRow = GetDebtDataRow(e.RowIndex)
             _lastObservedValue = Nothing
             _stableCount = 0
 
@@ -15122,8 +15183,13 @@ Handles dgvDebtsList.EditingControlShowing
         If _pendingRow < 0 OrElse _pendingCol < 0 Then Exit Sub
 
         ' --- Inline state για «περιμένω λιανική» ---
-        Static waitingForRetail As Boolean = False
-        Static pendingRecipeValue As String = Nothing
+        ' Αν ο πίνακας ξαναφορτώθηκε (άλλος πελάτης / refresh), η γραμμή _pendingRow
+        ' δεν είναι πια η ίδια εγγραφή → ακύρωσε, για να μη γραφτεί σε άλλη εγγραφή/πελάτη.
+        If _pendingRow >= dgvDebtsList.Rows.Count OrElse
+           Not Object.ReferenceEquals(GetDebtDataRow(_pendingRow), _pendingDataRow) Then
+            ResetPendingDebtLookup()
+            Exit Sub
+        End If
 
         Dim cell = dgvDebtsList.Rows(_pendingRow).Cells(_pendingCol)
         Dim currentValue As String = If(cell.Value, String.Empty).ToString().Trim()
