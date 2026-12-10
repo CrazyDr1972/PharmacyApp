@@ -63,6 +63,19 @@ $msb = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe
   έδινε λάθος φάρμακο/τιμή.
 - Άγνωστο QR στα χρέη → `frmPickDrugForQr` → αποθήκευση στο `DrugQrCodeOverrides`.
 
+## Custom τιμές και barcodes («Τιμές & Λήξεις», Ανταλλαγές)
+- `PricesParadrugs`: χειροκίνητες καταχωρήσεις του tab «Τιμές & Λήξεις» (όνομα, barcode,
+  χονδρική ΧΤ, λιανική ΛΤ). Ένα barcode μπορεί να υπάρχει πολλές φορές· ισχύει η πιο
+  πρόσφατη (`ORDER BY Id DESC`).
+- Στο scan barcode (Ανταλλαγές, Χρέη) η custom καταχώρηση έχει **προτεραιότητα** έναντι του
+  Pharmakon: `GlobalFunctions.LookupCustomParadrugByBarcode` → μετά το Pharmakon.
+- `DrugXondrOverrides`: χειροκίνητη χονδρική ανά φάρμακο, ορίζεται στις Ανταλλαγές. Στο
+  «Τιμές & Λήξεις» εφαρμόζεται με `ApplyXondrOverridesToDrugsTable` και φαίνεται τονισμένη
+  (κίτρινο, tooltip με την τιμή του Pharmakon).
+- Οι γραμμές του `Exchanges` αποθηκεύουν όνομα, χονδρική, ποσότητα, AP_Code και ΦΠΑ τη
+  στιγμή της εισαγωγής. Αλλαγή τιμής **δεν** πρέπει να αλλάζει παλιές ανταλλαγές· μην
+  προσθέτεις επανυπολογισμό τους.
+
 ## Πίνακας χρεών (`dgvDebtsList`) — κανόνες
 Εδώ έγιναν σοβαρά bugs (εγγραφές σε λάθος πελάτη, χαμένες/διπλές αλλαγές). Τήρησε:
 - Στήλες: 0 Ημερομηνία, 1 Ποσό, 2 Περιγραφή, 3 Id (κρυφή), 4 CustomerId (κρυφή).
