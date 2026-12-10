@@ -998,6 +998,67 @@ Public Class GlobalFunctions
     End Function
 
 
+    ''' <summary>Μια δική μας καταχώρηση του καταλόγου «Τιμές & Λήξεις» (PricesParadrugs).</summary>
+    Public Class CustomParadrugInfo
+        Public Property Id As Integer
+        Public Property Name As String
+        Public Property Xondr As Decimal?
+        Public Property Lian As Decimal?
+        ''' <summary>AP_CODE: της καταχώρησης αν έχει, αλλιώς του είδους Pharmakon με το ίδιο barcode, αλλιώς "".</summary>
+        Public Property ApCode As String
+    End Class
+
+    ''' <summary>
+    ''' Ψάχνει barcode στις δικές μας καταχωρήσεις (PricesParadrugs). Αυτές έχουν προτεραιότητα
+    ''' έναντι του Pharmakon: όνομα και τιμές (ΧΤ/ΛΤ) έρχονται από εδώ, ώστε μια αλλαγή τιμής
+    ''' στο «Τιμές & Λήξεις» να ισχύει στο επόμενο σκανάρισμα. Αν το ίδιο barcode υπάρχει σε
+    ''' περισσότερες καταχωρήσεις, παίρνει την πιο πρόσφατη (μεγαλύτερο Id).
+    ''' Επιστρέφει Nothing αν δεν βρεθεί.
+    ''' </summary>
+    Public Shared Function LookupCustomParadrugByBarcode(barcode As String) As CustomParadrugInfo
+        If String.IsNullOrWhiteSpace(barcode) Then Return Nothing
+        Dim code As String = barcode.Trim()
+        If code.Length < 6 OrElse code.Length > 20 Then Return Nothing
+
+        Const sql As String =
+            "SELECT TOP (1) P.Id, P.Name, P.Xondr, P.Lian, NULLIF(P.AP_Code, 0) AS AP_Code, " &
+            "       (SELECT TOP (1) CAST(A.AP_CODE AS nvarchar(50)) FROM dbo.APOTIKH_BARCODES B " &
+            "        JOIN dbo.APOTIKH A ON A.AP_ID = B.BRAP_AP_ID WHERE B.BRAP_AP_BARCODE = P.Barcode) AS PhApCode " &
+            "FROM PharmacyCustomFiles.dbo.PricesParadrugs AS P " &
+            "WHERE P.Barcode = @code AND ISNULL(P.Name, '') <> '' " &
+            "ORDER BY P.Id DESC"
+
+        Try
+            Using c As New SqlConnection(connectionstring)
+                Using cmd As New SqlCommand(sql, c)
+                    cmd.Parameters.Add("@code", SqlDbType.NVarChar, 50).Value = code
+                    c.Open()
+                    Using rdr = cmd.ExecuteReader()
+                        If Not rdr.Read() Then Return Nothing
+
+                        Dim info As New CustomParadrugInfo With {
+                            .Id = Convert.ToInt32(rdr("Id")),
+                            .Name = Convert.ToString(rdr("Name")).Trim()
+                        }
+                        If Not IsDBNull(rdr("Xondr")) Then info.Xondr = Decimal.Round(Convert.ToDecimal(rdr("Xondr")), 2)
+                        If Not IsDBNull(rdr("Lian")) Then info.Lian = Decimal.Round(Convert.ToDecimal(rdr("Lian")), 2)
+
+                        If Not IsDBNull(rdr("AP_Code")) Then
+                            info.ApCode = Convert.ToString(rdr("AP_Code")).Trim()
+                        ElseIf Not IsDBNull(rdr("PhApCode")) Then
+                            info.ApCode = Convert.ToString(rdr("PhApCode")).Trim()
+                        Else
+                            info.ApCode = ""
+                        End If
+                        Return info
+                    End Using
+                End Using
+            End Using
+        Catch
+            Return Nothing ' σε σφάλμα: συνεχίζουμε με τον κατάλογο του Pharmakon
+        End Try
+    End Function
+
     Public Shared Function GetIDFromBarCode(productCode As String) As Integer
         Dim result As Integer = 0
         Dim connStr As String = "Data Source=SERVERNAME;Initial Catalog=Pharmacy2013C;Integrated Security=True"

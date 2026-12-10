@@ -15574,6 +15574,10 @@ Handles dgvDebtsList.EditingControlShowing
 
     ' --- Λιανική τιμή από barcode ---
     Private Function LookupRetailByBarcode(barcode As String) As Decimal?
+        ' Πρώτα οι δικές μας καταχωρήσεις του «Τιμές & Λήξεις»
+        Dim custom = GlobalFunctions.LookupCustomParadrugByBarcode(barcode)
+        If custom IsNot Nothing AndAlso custom.Lian.HasValue Then Return custom.Lian.Value
+
         Const sql As String =
         "SELECT TOP (1) A.AP_TIMH_LIAN " &
         "FROM dbo.APOTIKH AS A " &
@@ -15647,6 +15651,10 @@ Handles dgvDebtsList.EditingControlShowing
 
     ' --- Το SQL lookup: AP_DESCRIPTION + AP_MORFI από APOTIKH, via APOTIKH_QRCODES ---
     Private Function LookupFullDescriptionByBarcode(productCode As String) As String
+        ' Πρώτα οι δικές μας καταχωρήσεις του «Τιμές & Λήξεις» (όνομα + ΛΤ από εκεί)
+        Dim custom = GlobalFunctions.LookupCustomParadrugByBarcode(productCode)
+        If custom IsNot Nothing AndAlso custom.Lian.HasValue Then Return custom.Name
+
         ' Γύρισε Nothing αν δεν βρεθεί ΑΚΡΙΒΩΣ μία εγγραφή
         Const sql As String =
         "SELECT TOP (2) ISNULL(A.AP_DESCRIPTION,'') + ' ' + ISNULL(A.AP_MORFI,'') AS FullDescription " &

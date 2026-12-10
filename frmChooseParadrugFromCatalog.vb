@@ -142,6 +142,38 @@ Public Class frmChooseParadrugFromCatalog
 
 
 
+    ' Προσθήκη στις Ανταλλαγές καταχώρησης από το «Τιμές & Λήξεις» (PricesParadrugs).
+    ' Η χονδρική αποθηκεύεται στη γραμμή της ανταλλαγής, άρα οι παλιές ανταλλαγές δεν αλλάζουν
+    ' όταν αλλάξει αργότερα η τιμή στο «Τιμές & Λήξεις».
+    Private Sub AddCustomParadrugToExchanges(custom As CustomParadrugInfo)
+        Dim qnt As Integer = 1
+        Integer.TryParse(txtQuantity.Text, qnt)
+        If qnt <= 0 Then qnt = 1
+
+        ' ΦΠΑ: από το είδος του Pharmakon αν υπάρχει κωδικός, αλλιώς 24% (όπως τα μη-φάρμακα)
+        Dim fpa As Decimal = 24D
+        If custom.ApCode <> "" Then
+            Try
+                Dim p As Decimal
+                If Decimal.TryParse(frmCustomers.GetPercentFromDrug(custom.ApCode), p) AndAlso p > 0D Then fpa = p
+            Catch
+            End Try
+        End If
+
+        Dim fromTo As Integer = If(ExchangesGivenOrTaken = "given", 0, 1)
+        frmCustomers.AddExchangeDirect(custom.Name, custom.ApCode, custom.Xondr.Value, qnt, fpa, fromTo)
+
+        lblChooseParadrugFromCatalog_info.Text =
+            If(ExchangesGivenOrTaken = "given", "Προστέθηκε στα δοθέντα: ", "Προστέθηκε στα ληφθέντα: ") &
+            custom.Name & " (" & custom.Xondr.Value.ToString("0.00") & " €, από Τιμές & Λήξεις)"
+        lblChooseParadrugFromCatalog_info.Visible = True
+
+        frmCustomers.Enabled = True
+        ClearDatagrids()
+        txtQuantity.Text = "1"
+        txtSearchParaDrugsByName.Select()
+    End Sub
+
     ' frmChooseParadrugFromCatalog.vb
     Private Sub AddToExchangesDrugFromBarcode()
 
@@ -328,7 +360,16 @@ Public Class frmChooseParadrugFromCatalog
             Exit Sub
         End If
 
-        ' 1) ����� barcode;
+        ' 0) Barcode που υπάρχει στις δικές μας καταχωρήσεις του «Τιμές & Λήξεις»:
+        '    προτεραιότητα έναντι του Pharmakon (όνομα + χονδρική από εκεί).
+        Dim custom As CustomParadrugInfo = LookupCustomParadrugByBarcode(input)
+        If custom IsNot Nothing AndAlso custom.Xondr.HasValue Then
+            AddCustomParadrugToExchanges(custom)
+            _loadingChooseFromCatalog = False
+            Exit Sub
+        End If
+
+        ' 1)����� barcode;
         id = GetIDFromBarCode(input)
         If id > 0 Then
             barcodeType = "barcode"
