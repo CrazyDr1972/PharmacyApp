@@ -13666,6 +13666,83 @@ Handles dgvDebtsList.EditingControlShowing
 
 
 
+    ' Βάζει τη χειροκίνητη χονδρική ανά τεμάχιο (DrugXondrOverrides, κλειδί AP_CODE) στη στήλη
+    ' AP_TIMH_XON, κρατά την τιμή του Pharmakon στη AP_TIMH_XON_ORIG και σημαδεύει τη γραμμή
+    ' στη AP_IS_CUSTOM_XON. Ίδια λογική με τη GetEffectiveDrugXondr των Ανταλλαγών.
+    Private Sub ApplyXondrOverridesToDrugsTable(dt As DataTable)
+        If dt Is Nothing OrElse Not dt.Columns.Contains("AP_TIMH_XON") OrElse Not dt.Columns.Contains("AP_CODE") Then Exit Sub
+
+        If Not dt.Columns.Contains("AP_TIMH_XON_ORIG") Then dt.Columns.Add("AP_TIMH_XON_ORIG", GetType(Decimal))
+        If Not dt.Columns.Contains("AP_IS_CUSTOM_XON") Then dt.Columns.Add("AP_IS_CUSTOM_XON", GetType(Boolean))
+
+        Dim xondrOverrides As New Dictionary(Of String, Decimal)(StringComparer.OrdinalIgnoreCase)
+        Try
+            EnsureDrugXondrOverridesTable()
+            Using c As New SqlConnection(connectionstring)
+                Using cmd As New SqlCommand("SELECT AP_Code, UnitXondr FROM [PharmacyCustomFiles].[dbo].[DrugXondrOverrides]", c)
+                    c.Open()
+                    Using rdr = cmd.ExecuteReader()
+                        While rdr.Read()
+                            If rdr.IsDBNull(0) OrElse rdr.IsDBNull(1) Then Continue While
+                            xondrOverrides(rdr.GetString(0).Trim()) = rdr.GetDecimal(1)
+                        End While
+                    End Using
+                End Using
+            End Using
+        Catch
+            ' Αν αποτύχει, δείχνουμε απλώς τη χονδρική του Pharmakon
+        End Try
+
+        Dim xonCol = dt.Columns("AP_TIMH_XON")
+        Dim wasReadOnly As Boolean = xonCol.ReadOnly
+        xonCol.ReadOnly = False
+
+        For Each r As DataRow In dt.Rows
+            r("AP_TIMH_XON_ORIG") = r("AP_TIMH_XON")
+            r("AP_IS_CUSTOM_XON") = False
+            If xondrOverrides.Count = 0 OrElse IsDBNull(r("AP_CODE")) Then Continue For
+
+            Dim unitXondr As Decimal
+            If xondrOverrides.TryGetValue(Convert.ToString(r("AP_CODE")).Trim(), unitXondr) Then
+                r("AP_TIMH_XON") = unitXondr
+                r("AP_IS_CUSTOM_XON") = True
+            End If
+        Next
+
+        xonCol.ReadOnly = wasReadOnly
+        dt.AcceptChanges()
+    End Sub
+
+    ' Σημαδεύει (όπως τα custom QR) τα κελιά Χονδρικής με χειροκίνητη τιμή
+    Private Sub ApplyDrugXondrVisuals()
+        If dgvPricesParadrugs Is Nothing OrElse Not rbDrugs.Checked Then Exit Sub
+        If Not dgvPricesParadrugs.Columns.Contains("colDrugXondr") Then Exit Sub
+
+        Dim boldFont As New Font(dgvPricesParadrugs.Font, FontStyle.Bold)
+
+        For Each row As DataGridViewRow In dgvPricesParadrugs.Rows
+            If row.IsNewRow Then Continue For
+            Dim drv = TryCast(row.DataBoundItem, DataRowView)
+            If drv Is Nothing OrElse Not drv.Row.Table.Columns.Contains("AP_IS_CUSTOM_XON") Then Continue For
+
+            Dim cell = row.Cells("colDrugXondr")
+            Dim isCustom As Boolean = (Not IsDBNull(drv("AP_IS_CUSTOM_XON"))) AndAlso CBool(drv("AP_IS_CUSTOM_XON"))
+
+            If isCustom Then
+                cell.Style.BackColor = Color.LightGoldenrodYellow
+                cell.Style.SelectionBackColor = Color.Goldenrod
+                cell.Style.Font = boldFont
+                Dim orig As String = If(IsDBNull(drv("AP_TIMH_XON_ORIG")), "-", CDec(drv("AP_TIMH_XON_ORIG")).ToString("F2"))
+                cell.ToolTipText = "Χειροκίνητη χονδρική (από τις Ανταλλαγές)" & vbCrLf & "Χονδρική Pharmakon: " & orig
+            Else
+                cell.Style.BackColor = Color.Empty
+                cell.Style.SelectionBackColor = Color.Empty
+                cell.Style.Font = Nothing
+                cell.ToolTipText = "Χονδρική από Pharmacy2013C"
+            End If
+        Next
+    End Sub
+
     Private Function DisplayCustomDatagrid_Drugs() As Integer
 
         'Initialization νεας σύνδεσης με το connectionString που παίρνει από τις GlobalVariables
@@ -13684,6 +13761,9 @@ Handles dgvDebtsList.EditingControlShowing
         daDTG.Fill(dsDTG, "DTG")
         ' το οποίο γεμίζει το datatable
         dtDTG = dsDTG.Tables("DTG")
+
+        ' Χειροκίνητη χονδρική (ορίζεται στις Ανταλλαγές) στη θέση της χονδρικής του Pharmakon
+        ApplyXondrOverridesToDrugsTable(dtDTG)
 
         'Καθορίζει το source του BindingSource ως το Datatable
         bsDrugs2.DataSource = dtDTG
@@ -17355,6 +17435,7 @@ Handles dgvDebtsList.EditingControlShowing
 
     Private Sub dgvPricesParadrugs_DataBindingComplete(sender As Object, e As DataGridViewBindingCompleteEventArgs) Handles dgvPricesParadrugs.DataBindingComplete
         ApplyDrugQrCodeVisuals()
+        ApplyDrugXondrVisuals()
     End Sub
 
 
